@@ -256,3 +256,6 @@ svg.thumb.art { background: none; }
 .totals div { border-top: 5px solid var(--gold); }
 .totals div:first-child { border-top-color: var(--cranberry); }
 .card { box-shadow: 0 1px 0 var(--line); }
+
+.row > .btn { flex: none; white-space: nowrap; }
+.row > input { min-width: 0; }

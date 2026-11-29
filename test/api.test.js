@@ -133,6 +133,17 @@ async function signup(name, joinCode) {
     const p = parseProductPage('<title>x</title><meta property="og:title" content="Nike Cleats &amp; Bag"><meta content="/img/a.jpg" property="og:image"><meta property="product:price:amount" content="119.99">', new URL('https://shop.example/p/1'));
     ok(p.name === 'Nike Cleats & Bag' && p.image_url === 'https://shop.example/img/a.jpg' && p.price_cents === 11999, 'link autofill reads name, image and price');
 
+    const U = new URL('https://shop.example/p/1');
+    const ld = parseProductPage(`<title>Shop</title><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Shop"},{"@type":"Product","name":"Stand Mixer 5qt","image":["https://cdn.example/mixer.jpg"],"offers":{"@type":"AggregateOffer","lowPrice":"349.00","offers":[{"@type":"Offer","price":"379.00"}]}}]}</script>`, U);
+    ok(ld.name === 'Stand Mixer 5qt' && ld.image_url === 'https://cdn.example/mixer.jpg' && ld.price_cents === 34900, 'link autofill reads schema.org product data');
+    const amz = parseProductPage(`<title>Amazon.com: Wilson Football, Official Size : Sports &amp; Outdoors</title><span id="productTitle" class="a-size-large">  Wilson Football, Official Size  </span><img id="landingImage" data-old-hires="https://m.media-amazon.com/images/I/ball._SL1500_.jpg" src="https://m.media-amazon.com/images/I/small.jpg"><span class="a-price"><span class="a-offscreen">$24.97</span></span>`, new URL('https://www.amazon.com/dp/B000'));
+    ok(amz.name === 'Wilson Football, Official Size' && /_SL1500_/.test(amz.image_url) && amz.price_cents === 2497, 'link autofill reads an Amazon-style page');
+    const og = parseProductPage('<title>Cozy Blanket | Target</title><meta property="og:title" content="Cozy Blanket | Target"><meta name="twitter:image" content="//img.example/b.jpg"><script>{"current_retail":25.5}</script>', U);
+    ok(og.name === 'Cozy Blanket', 'link autofill trims the store name off the title');
+    ok(og.image_url === 'https://img.example/b.jpg' && og.price_cents === 2550, 'link autofill resolves image links and embedded prices');
+    const bot = parseProductPage('<title>Robot Check</title><p>Enter the characters you see below</p>', U);
+    ok(bot.blocked === true && bot.name === null, 'a bot-check page is reported as blocked, not saved as a gift name');
+
     console.log(`\n${passed} checks passed`);
   } finally {
     await pool.query(`delete from wl_users where email like $1`, [`%.${stamp}@example.test`]).catch(() => {});

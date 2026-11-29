@@ -561,20 +561,85 @@ function metaContent(html, keys) {
   }
   return null;
 }
+// Pull a Product out of schema.org JSON-LD, which most stores embed for search engines.
+function findProduct(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 6) return null;
+  if (Array.isArray(node)) { for (const n of node) { const p = findProduct(n, depth + 1); if (p) return p; } return null; }
+  const type = [].concat(node['@type'] || []).map(String);
+  if (type.some((t) => /^(Product|ProductGroup|IndividualProduct|Book|Movie|VideoGame)$/i.test(t))) return node;
+  for (const key of ['@graph', 'mainEntity', 'mainEntityOfPage', 'itemListElement', 'item']) {
+    const p = findProduct(node[key], depth + 1); if (p) return p;
+  }
+  return null;
+}
+function jsonLdProduct(html) {
+  const re = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    try {
+      const p = findProduct(JSON.parse(m[1].trim()));
+      if (!p) continue;
+      const img = [].concat(p.image || [])[0];
+      const offers = [].concat(p.offers || []).flatMap((o) => (o && o.offers ? [o, ...[].concat(o.offers)] : [o])).filter(Boolean);
+      let price = null;
+      for (const o of offers) {
+        const spec = [].concat(o.priceSpecification || [])[0] || {};
+        price = o.price ?? o.lowPrice ?? spec.price ?? null;
+        if (price !== null && price !== '') break;
+      }
+      return { name: typeof p.name === 'string' ? p.name : null, image: typeof img === 'string' ? img : img && (img.url || img.contentUrl) || null, price };
+    } catch { /* malformed block; try the next one */ }
+  }
+  return null;
+}
+const stripTags = (s) => decodeEntities(String(s).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+function tidyTitle(t) {
+  if (!t) return null;
+  let s = t.replace(/\s+/g, ' ').trim();
+  s = s.replace(/^Amazon\.com\s*[:|-]\s*/i, '').replace(/\s*[:|]\s*Amazon\.com.*$/i, '');
+  // drop a trailing " | Store Name" / " - Store Name" when what's left is still a real title
+  const cut = s.replace(/\s+[|–—-]\s+[^|–—-]{2,30}$/, '');
+  if (cut.length >= 12) s = cut;
+  return s.slice(0, 140) || null;
+}
+const BLOCKED = /robot check|captcha|access denied|are you a (human|robot)|just a moment|verify you are human|pardon our interruption|request blocked|attention required/i;
+
 function parseProductPage(html, baseUrl) {
-  let title = metaContent(html, ['og:title', 'twitter:title']);
-  if (!title) { const m = /<title[^>]*>([^<]{1,300})<\/title>/i.exec(html); if (m) title = decodeEntities(m[1]).trim(); }
-  let image = metaContent(html, ['og:image:secure_url', 'og:image', 'twitter:image']);
-  let price = metaContent(html, ['product:price:amount', 'og:price:amount', 'price']);
-  if (!price) { const m = /"price"\s*:\s*"?(\d{1,7}(?:\.\d{1,2})?)"?/.exec(html); if (m) price = m[1]; }
-  if (image) { try { image = new URL(image, baseUrl).toString(); } catch { image = null; } }
+  const pageTitle = (/<title[^>]*>([^<]{1,300})<\/title>/i.exec(html) || [])[1] || '';
+  const ld = jsonLdProduct(html) || {};
+
+  // name
+  const amazonTitle = (/<span[^>]+id=["']productTitle["'][^>]*>([\s\S]{1,600}?)<\/span>/i.exec(html) || [])[1];
+  let title = ld.name || (amazonTitle && stripTags(amazonTitle)) || metaContent(html, ['og:title', 'twitter:title']) || decodeEntities(pageTitle);
+
+  // image
+  let image = ld.image
+    || (/data-old-hires=["'](https?:[^"']+)["']/i.exec(html) || [])[1]
+    || (/"hiRes"\s*:\s*"(https?:[^"]+)"/.exec(html) || [])[1]
+    || (/<img[^>]+id=["']landingImage["'][^>]*\ssrc=["'](https?:[^"']+)["']/i.exec(html) || [])[1]
+    || metaContent(html, ['og:image:secure_url', 'og:image', 'twitter:image', 'twitter:image:src']);
+  if (image) { try { image = new URL(decodeEntities(image), baseUrl).toString(); } catch { image = null; } }
   if (image && !/^https?:/i.test(image)) image = null;
-  const n = price ? Number(String(price).replace(/[^0-9.]/g, '')) : NaN;
-  return {
-    name: title ? title.slice(0, 140) : null,
+
+  // price
+  let price = ld.price ?? metaContent(html, ['product:price:amount', 'og:price:amount', 'product:sale_price:amount', 'price', 'twitter:data1']);
+  if (price === null || price === '') {
+    const m = /"priceAmount"\s*:\s*"?(\d{1,7}(?:\.\d{1,2})?)/.exec(html)
+      || /<span[^>]+class=["'][^"']*a-offscreen[^"']*["'][^>]*>\s*\$\s*([\d,]{1,9}(?:\.\d{2})?)/i.exec(html)
+      || /"(?:price|salePrice|currentPrice|current_retail)"\s*:\s*"?\$?(\d{1,7}(?:\.\d{1,2})?)"?/.exec(html)
+      || /itemprop=["']price["'][^>]*>\s*\$?\s*([\d,]{1,9}(?:\.\d{2})?)/i.exec(html);
+    if (m) price = m[1];
+  }
+  const n = price === null || price === undefined ? NaN : Number(String(price).replace(/[^0-9.]/g, ''));
+  const out = {
+    name: tidyTitle(title ? stripTags(title) : null),
     image_url: image,
     price_cents: Number.isFinite(n) && n > 0 && n < 100000 ? Math.round(n * 100) : null,
   };
+  // A bot-check page has a title but no product; don't pass its title off as a gift name.
+  out.blocked = BLOCKED.test(pageTitle) || (!out.image_url && !out.price_cents && BLOCKED.test(html.slice(0, 4000)));
+  if (out.blocked) out.name = null;
+  return out;
 }
 
 api.post('/unfurl', rateLimit(60, 15 * 6e4), wrap(async (req, res) => {
@@ -585,16 +650,21 @@ api.post('/unfurl', rateLimit(60, 15 * 6e4), wrap(async (req, res) => {
       await assertPublicHost(url);
       resp = await fetch(url, {
         redirect: 'manual', signal: AbortSignal.timeout(7000),
-        headers: { 'user-agent': 'Mozilla/5.0 (compatible; FamilyWishlist/1.0; link preview)', accept: 'text/html,*/*;q=0.5', 'accept-language': 'en-US,en;q=0.8' },
+        headers: {
+          // stores serve their full product page (with price and image data) to ordinary browsers
+          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'accept-language': 'en-US,en;q=0.9', 'upgrade-insecure-requests': '1',
+        },
       });
       const loc = resp.status >= 300 && resp.status < 400 && resp.headers.get('location');
       if (!loc) break;
       url = new URL(loc, url);
     }
+    if ([401, 403, 429, 503].includes(resp.status)) return res.json({ found: false, blocked: true });
     if (!resp.ok || !/html/i.test(resp.headers.get('content-type') || '')) return res.json({ found: false });
     const reader = resp.body.getReader();
     const chunks = []; let size = 0;
-    while (size < 1.5e6) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); size += value.length; }
+    while (size < 3e6) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); size += value.length; }
     reader.cancel().catch(() => {});
     const info = parseProductPage(Buffer.concat(chunks).toString('utf8'), url);
     res.json({ found: !!(info.name || info.image_url || info.price_cents), ...info });

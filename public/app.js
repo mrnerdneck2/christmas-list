@@ -291,10 +291,13 @@
   function giftForm({ title, item, ownerId, suggestFor }) {
     const i = item || { priority: 2, quantity: 1 };
     formPhoto = { photo_id: i.photo_id || null, image_url: i.image_url || null, preview: i.photo || null };
+    lastFetched = i.url || '';
     openSheet(title, `<form data-form="gift" data-id="${item ? item.id : ''}" data-owner="${ownerId || ''}" novalidate>
       ${suggestFor ? `<p class="banner gold" style="margin-bottom:16px">Everyone in the family can see this except ${esc(first(suggestFor))}.</p>` : ''}
-      <div class="field"><label for="f-url">Store link</label><input id="f-url" name="url" type="url" inputmode="url" placeholder="Paste a link" value="${esc(i.url || '')}" data-change="autofill">
-        <p class="hint" data-autofill-msg>Optional. Paste one and the name, photo and price fill in when the store allows it.</p></div>
+      <div class="field"><label for="f-url">Store link</label>
+        <div class="row"><input id="f-url" name="url" type="url" inputmode="url" placeholder="Paste a link" value="${esc(i.url || '')}" data-change="autofill" data-paste="autofill">
+        <button type="button" class="btn small solid" data-act="autofill">Get details</button></div>
+        <p class="hint" data-autofill-msg aria-live="polite">Paste a product link and the name, photo and price fill in for you.</p></div>
       <div class="field"><label for="f-name">Gift name</label><input id="f-name" name="name" type="text" required maxlength="140" value="${esc(i.name || '')}"></div>
       <div class="two field"><div><label for="f-price">Price</label><input id="f-price" name="price" type="text" inputmode="decimal" placeholder="$" value="${i.price_cents !== null && i.price_cents !== undefined ? (i.price_cents / 100).toFixed(2).replace(/\.00$/, '') : ''}"></div>
         <div><label for="f-qty">How many</label><input id="f-qty" name="quantity" type="number" inputmode="numeric" min="1" max="99" value="${i.quantity || 1}"></div></div>
@@ -395,6 +398,7 @@
     if (act === 'add') return giftForm({ title: 'Add a gift' });
     if (act === 'suggest') return giftForm({ title: `Suggest a gift for ${first(currentList.owner.name)}`, ownerId: currentList.owner.id, suggestFor: currentList.owner.name });
     if (act === 'edit') { const i = findItem(id); return i && giftForm({ title: 'Edit gift', item: i, suggestFor: currentList.mine ? null : currentList.owner.name }); }
+    if (act === 'autofill') return autofill(b.form, true);
     if (act === 'pick-photo') return $('#f-photo').click();
     if (act === 'clear-photo') { formPhoto = { photo_id: null, image_url: null, preview: null }; $('[data-photo-row]').innerHTML = photoRow(); return; }
     if (act === 'delete-gift') {
@@ -449,19 +453,39 @@
         $('[data-photo-row]').innerHTML = photoRow();
       });
     }
-    if (kind === 'autofill') {
-      const form = t.form, msg = $('[data-autofill-msg]', form), url = t.value.trim();
-      if (!url || form.elements.name.value.trim()) return;
-      msg.textContent = 'Reading the link…';
-      try {
-        const d = await api('POST', '/unfurl', { url });
-        if (!d.found) { msg.textContent = 'That store didn’t share details. Type them in below.'; return; }
-        if (d.name && !form.elements.name.value.trim()) form.elements.name.value = d.name;
-        if (d.price_cents && !form.elements.price.value.trim()) form.elements.price.value = (d.price_cents / 100).toFixed(2).replace(/\.00$/, '');
-        if (d.image_url && !formPhoto.preview) { formPhoto = { photo_id: null, image_url: d.image_url, preview: d.image_url }; $('[data-photo-row]').innerHTML = photoRow(); }
-        msg.textContent = 'Filled in from the link. Check it looks right.';
-      } catch (err) { msg.textContent = err.message; }
-    }
+    if (kind === 'autofill') return autofill(t.form, false);
+  });
+
+  // Fill name, photo and price from a store link. Pasting fills only empty fields;
+  // the "Get details" button replaces what's there.
+  let lastFetched = '';
+  async function autofill(form, overwrite) {
+    const input = form.elements.url, msg = $('[data-autofill-msg]', form), btn = $('[data-act=autofill]', form);
+    // phone "share" text is often "Check this out! https://..." so pull the link out of it
+    const found = /https?:\/\/[^\s<>"']+/i.exec(input.value);
+    const url = (found ? found[0] : input.value).trim();
+    if (found && found[0] !== input.value) input.value = url;
+    if (!url || (!overwrite && url === lastFetched)) return;
+    lastFetched = url;
+    msg.textContent = 'Getting details from the store\u2026'; if (btn) btn.disabled = true;
+    try {
+      const d = await api('POST', '/unfurl', { url });
+      if (!form.isConnected) return;
+      const got = [];
+      if (d.name && (overwrite || !form.elements.name.value.trim())) { form.elements.name.value = d.name; got.push('name'); }
+      if (d.price_cents && (overwrite || !form.elements.price.value.trim())) { form.elements.price.value = (d.price_cents / 100).toFixed(2).replace(/\.00$/, ''); got.push('price'); }
+      if (d.image_url && (overwrite || !formPhoto.preview)) { formPhoto = { photo_id: null, image_url: d.image_url, preview: d.image_url }; $('[data-photo-row]').innerHTML = photoRow(); got.push('photo'); }
+      const missing = ['name', 'price', 'photo'].filter((k) => !got.includes(k) && !(k === 'name' ? form.elements.name.value.trim() : k === 'price' ? form.elements.price.value.trim() : formPhoto.preview));
+      msg.textContent = got.length
+        ? `Filled in the ${got.join(', ').replace(/, ([^,]*)$/, ' and $1')}.${missing.length ? ` Add the ${missing.join(' and ')} yourself.` : ' Check it looks right.'}`
+        : d.blocked ? 'This store blocks automatic lookups. Type the name and price, and add a photo below.'
+        : 'Couldn\u2019t read details from that link. Type them in below.';
+    } catch (err) { msg.textContent = err.message; }
+    finally { if (btn && btn.isConnected) btn.disabled = false; }
+  }
+  document.addEventListener('paste', (e) => {
+    const t = e.target;
+    if (t && t.dataset && t.dataset.paste === 'autofill') setTimeout(() => autofill(t.form, false), 0);
   });
 
   document.addEventListener('submit', async (e) => {
