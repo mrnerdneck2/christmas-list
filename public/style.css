@@ -259,3 +259,18 @@ svg.thumb.art { background: none; }
 
 .row > .btn { flex: none; white-space: nowrap; }
 .row > input { min-width: 0; }
+
+/* ---------- sizes: a row of little clothing labels ---------- */
+.sizes { background: var(--paper); border-radius: 14px; padding: 14px 14px 16px; margin-bottom: 18px; box-shadow: 0 1px 0 var(--line); }
+.sizes-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; margin-bottom: 10px; }
+.sizes-head .link { padding: 0 2px; min-height: 32px; }
+.size-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; }
+.size {
+  position: relative; text-align: center; padding: 12px 6px 10px; border-radius: 10px;
+  background: var(--frost); border: 1.5px dashed #B5C7C1;   /* stitched, like a sewn-in label */
+}
+.size svg { width: 28px; height: 28px; display: block; margin: 0 auto 4px; fill: none; stroke: var(--cranberry); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.size dt { font-size: 0.8125rem; color: var(--pine); }
+.size dd { margin: 0; font: 800 1.25rem/1.15 var(--display); overflow-wrap: anywhere; }
+.sizes-empty { display: flex; align-items: center; gap: 12px; border: 1.5px dashed #B5C7C1; box-shadow: none; }
+.size-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; margin-bottom: 18px; }

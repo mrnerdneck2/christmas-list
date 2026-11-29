@@ -66,6 +66,33 @@
     <g transform="translate(250 168)"><rect x="0" y="12" width="30" height="22" rx="2" fill="#F1C766"/><rect x="-2" y="7" width="34" height="7" rx="2" fill="#D7A23B"/><rect x="12" y="7" width="6" height="27" fill="#B4233A"/></g>
     <g transform="translate(176 172)"><rect x="0" y="10" width="26" height="20" rx="2" fill="#2F6E8F"/><rect x="-2" y="5" width="30" height="7" rx="2" fill="#215067"/><rect x="10" y="5" width="6" height="25" fill="#fff"/></g></svg>`;
   const SMALL_TREE = `<svg class="empty-art" viewBox="-30 -8 60 64" aria-hidden="true"><ellipse cx="0" cy="50" rx="24" ry="4" fill="#C3D3CD"/>${tree(0, 0, 1, '#256B52')}<path d="M0-7l1.5 3.2 3.5.4-2.600 2.300.8 3.400L0 .6l-3.200 1.700.8-3.400L-5-3.400l3.500-.4z" fill="#D7A23B"/></svg>`;
+  // ---------- sizes ----------
+  const SIZES = [
+    ['shirt', 'Shirt', 'M', 'M8.5 3 3 6l2 4.2 2-1V20h10V9.2l2 1L21 6l-5.5-3c-.5 1.6-1.8 2.6-3.5 2.6S9 4.6 8.5 3z'],
+    ['hoodie', 'Hoodie', 'L', 'M9 3c-.3 2.2 1 3.8 3 3.8S15.3 5.2 15 3l5.5 3.5-2 4.2-2-1V20h-9V9.7l-2 1-2-4.2zM10 13.5h4V17h-4zM12 6.8V10'],
+    ['shorts', 'Shorts', 'M', 'M6 5h12l1.2 11h-5.4L12 10.5 10.2 16H4.8zM6 8h12'],
+    ['waist', 'Waist', '32', 'M11 6.5a5.5 5.5 0 1 0 0 11h10v-4.5h-5M11 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM14 17.5V15M17.5 17.5V15'],
+    ['shoe', 'Shoe', '10.5', 'M3 17.5v-6l3.5 1L10 8l3 5 6 1.5c1.4.4 2 1.3 2 2.5v.5zM3 14.5h8M12.5 12l-1.5 1M14.2 13.2l-1.2 1.3'],
+    ['pants', 'Pants', '32x30', 'M7 3h10l1.2 18h-4.4L12 9.5 10.2 21H5.8zM7 6h10'],
+  ];
+  const sizeIcon = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+  function sizesCard(owner, mine) {
+    const sizes = owner.sizes || {}, set = SIZES.filter(([k]) => sizes[k]);
+    if (!set.length) {
+      return mine ? `<section class="sizes sizes-empty"><div class="grow"><h2>Add your sizes</h2><p class="quiet small">Shirt, shoe, waist and more, so nobody has to ask.</p></div>
+        <button class="btn small solid" data-act="edit-sizes">Add sizes</button></section>` : '';
+    }
+    return `<section class="sizes" aria-label="${mine ? 'Your sizes' : esc(possessive(owner.name)) + ' sizes'}">
+      <div class="sizes-head"><h2>${mine ? 'My sizes' : `${esc(possessive(first(owner.name)))} sizes`}</h2>${mine ? '<button class="link" data-act="edit-sizes">Edit</button>' : ''}</div>
+      <dl class="size-grid">${set.map(([k, label, , d]) => `<div class="size">${sizeIcon(d)}<dt>${label}</dt><dd>${esc(sizes[k])}</dd></div>`).join('')}</dl></section>`;
+  }
+  function sizesForm() {
+    const sizes = state.me.sizes || {};
+    openSheet('My sizes', `<form data-form="sizes"><p class="quiet" style="margin-bottom:14px">Your family sees these at the top of your list. Leave any blank.</p>
+      <div class="size-fields">${SIZES.map(([k, label, eg]) => `<div><label for="sz-${k}">${label}</label><input id="sz-${k}" name="${k}" type="text" maxlength="20" autocomplete="off" autocapitalize="characters" placeholder="${eg}" value="${esc(sizes[k] || '')}"></div>`).join('')}</div>
+      <p class="error" data-error hidden></p><div class="field"><button class="btn primary block" type="submit">Save sizes</button></div></form>`);
+  }
+
   function daysToChristmas() {
     const now = new Date(), y = now.getFullYear();
     const today = new Date(y, now.getMonth(), now.getDate());
@@ -273,6 +300,7 @@
     currentList = d;
     if (d.mine) {
       view.innerHTML = `<header class="page-head"><h1>My list</h1><p class="quiet">Your family can see this. You won’t see what they’ve claimed.</p></header>
+        ${sizesCard({ ...d.owner, sizes: state.me.sizes }, true)}
         ${d.items.length ? d.items.map((i) => `<article class="tag">${tagTop(i)}<div class="actions"><button class="btn small" data-act="edit" data-id="${i.id}">Edit</button></div></article>`).join('')
           : `<div class="empty">${SMALL_TREE}<h2>Your list is empty</h2><p class="quiet">Add the first thing you’d love to unwrap. Paste a store link and the details fill in for you.</p></div>`}
         <div class="fab-bar"><button class="btn primary" data-act="add">Add a gift</button></div>`;
@@ -280,6 +308,7 @@
       const name = d.owner.name;
       view.innerHTML = `<header class="page-head"><a class="back" href="#/family">‹ Family</a><h1>${esc(possessive(name))} list</h1>
         <p class="quiet">${esc(first(name))} can’t see anything you claim, chip in on or suggest here.</p></header>
+        ${sizesCard(d.owner, false)}
         ${d.items.length ? d.items.map((i) => otherItem(i, name)).join('')
           : `<div class="empty">${SMALL_TREE}<h2>Nothing here yet</h2><p class="quiet">${esc(first(name))} hasn’t added any gifts. You can still suggest one for the rest of the family to see.</p></div>`}
         <div class="fab-bar"><button class="btn solid" data-act="suggest">Suggest a gift for ${esc(first(name))}</button></div>`;
@@ -379,6 +408,7 @@
       <section class="card"><h2 style="margin-bottom:12px">Your account</h2>
         <form data-form="rename"><div class="field"><label for="me-name">Name</label><div class="row"><input id="me-name" name="name" type="text" required maxlength="60" value="${esc(state.me.name)}"><button class="btn small">Save</button></div></div></form>
         <form data-form="password" style="margin-top:14px"><div class="field"><label for="me-pass">New password</label><div class="row"><input id="me-pass" name="password" type="password" autocomplete="new-password" minlength="6" required><button class="btn small">Save</button></div></div><p class="error" data-error hidden></p></form>
+        <div class="field" style="margin-top:14px"><button type="button" class="btn small" data-act="edit-sizes">Edit my sizes</button></div>
         <p class="hint" style="margin-top:12px">Signed in as ${esc(state.me.email)}</p></section>
       <button class="btn block" data-act="sign-out">Sign out</button></div>`;
   }
@@ -399,6 +429,7 @@
     if (act === 'suggest') return giftForm({ title: `Suggest a gift for ${first(currentList.owner.name)}`, ownerId: currentList.owner.id, suggestFor: currentList.owner.name });
     if (act === 'edit') { const i = findItem(id); return i && giftForm({ title: 'Edit gift', item: i, suggestFor: currentList.mine ? null : currentList.owner.name }); }
     if (act === 'autofill') return autofill(b.form, true);
+    if (act === 'edit-sizes') return sizesForm();
     if (act === 'pick-photo') return $('#f-photo').click();
     if (act === 'clear-photo') { formPhoto = { photo_id: null, image_url: null, preview: null }; $('[data-photo-row]').innerHTML = photoRow(); return; }
     if (act === 'delete-gift') {
@@ -474,7 +505,11 @@
       const got = [];
       if (d.name && (overwrite || !form.elements.name.value.trim())) { form.elements.name.value = d.name; got.push('name'); }
       if (d.price_cents && (overwrite || !form.elements.price.value.trim())) { form.elements.price.value = (d.price_cents / 100).toFixed(2).replace(/\.00$/, ''); got.push('price'); }
-      if (d.image_url && (overwrite || !formPhoto.preview)) { formPhoto = { photo_id: null, image_url: d.image_url, preview: d.image_url }; $('[data-photo-row]').innerHTML = photoRow(); got.push('photo'); }
+      if ((d.photo_id || d.image_url) && (overwrite || !formPhoto.preview)) {
+        // prefer our saved copy of the store's image; fall back to showing it straight from the store
+        formPhoto = d.photo_id ? { photo_id: d.photo_id, image_url: d.image_url || null, preview: `/photos/${d.photo_id}` } : { photo_id: null, image_url: d.image_url, preview: d.image_url };
+        $('[data-photo-row]').innerHTML = photoRow(); got.push('photo');
+      }
       const missing = ['name', 'price', 'photo'].filter((k) => !got.includes(k) && !(k === 'name' ? form.elements.name.value.trim() : k === 'price' ? form.elements.price.value.trim() : formPhoto.preview));
       msg.textContent = got.length
         ? `Filled in the ${got.join(', ').replace(/, ([^,]*)$/, ' and $1')}.${missing.length ? ` Add the ${missing.join(' and ')} yourself.` : ' Check it looks right.'}`
@@ -516,7 +551,7 @@
         const price = toCents(f.price.value);
         const body = {
           name: f.name.value, url: f.url.value, price_cents: price, quantity: f.quantity.value || 1, notes: f.notes.value,
-          photo_id: formPhoto.photo_id, image_url: formPhoto.photo_id ? null : formPhoto.image_url,
+          photo_id: formPhoto.photo_id, image_url: formPhoto.image_url,
         };
         if (f.priority) body.priority = f.priority.value || 2;
         if (form.dataset.id) await api('PATCH', `/items/${form.dataset.id}`, body);
@@ -530,6 +565,9 @@
         if (!cents || cents < 1) throw new Error('Enter how much you’re chipping in.');
         await api('POST', `/items/${form.dataset.id}/chip`, { amount_cents: cents });
         closeSheet(); await refresh(); toast('You’re in. It’s on your shopping list.');
+      } else if (kind === 'sizes') {
+        const sizes = {}; for (const [k] of SIZES) sizes[k] = f[k].value;
+        await api('PATCH', '/me', { sizes }); closeSheet(); await refresh(); toast('Sizes saved');
       } else if (kind === 'rename') {
         await api('PATCH', '/me', { name: f.name.value }); await refresh(); toast('Name saved');
       } else if (kind === 'password') {

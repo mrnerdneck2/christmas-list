@@ -120,6 +120,13 @@ async function signup(name, joinCode) {
     await call('DELETE', `/claims/${dadSock}`, dad.token);
     ok((await call('GET', `/users/${kai.id}/items`, mom.token)).body.items.find((i) => i.name === 'Socks').claimed_qty === 2, 'unclaiming frees the gift');
 
+    // --- sizes ---
+    ok((await call('PATCH', '/me', kai.token, { sizes: { shirt: ' L ', shoe: '10.5', pants: '32x30', hat: 'nope', waist: '' } })).status === 200, 'you can save your sizes');
+    const sz = (await call('GET', `/users/${kai.id}/items`, mom.token)).body.owner.sizes;
+    ok(sz.shirt === 'L' && sz.shoe === '10.5' && sz.pants === '32x30' && !('hat' in sz) && !('waist' in sz), 'family sees your sizes on your list, trimmed, with unknown fields dropped');
+    ok((await call('GET', '/me', kai.token)).body.user.sizes.shirt === 'L' && (await call('GET', '/me', kai.token)).body.user.name === 'Kai', 'saving sizes leaves your name alone');
+    ok((await call('PATCH', '/me', kai.token, { sizes: { shirt: 'x'.repeat(40) } })).status === 400, 'overlong sizes are rejected');
+
     // --- organizer tools ---
     ok((await call('POST', `/groups/${g.body.id}/login-link`, dad.token, { userId: kai.id })).status === 403, 'only the organizer can make sign-in links');
     const link = await call('POST', `/groups/${g.body.id}/login-link`, mom.token, { userId: dad.id });
@@ -133,6 +140,20 @@ async function signup(name, joinCode) {
     const p = parseProductPage('<title>x</title><meta property="og:title" content="Nike Cleats &amp; Bag"><meta content="/img/a.jpg" property="og:image"><meta property="product:price:amount" content="119.99">', new URL('https://shop.example/p/1'));
     ok(p.name === 'Nike Cleats & Bag' && p.image_url === 'https://shop.example/img/a.jpg' && p.price_cents === 11999, 'link autofill reads name, image and price');
 
+    // full autofill round trip against a pretend store (requests to that one address are faked)
+    const realFetch = global.fetch, png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(600, 7)]);
+    global.fetch = (input, init) => {
+      const u = new URL(String(input));
+      if (u.hostname !== '93.184.216.34') return realFetch(input, init);
+      if (u.pathname === '/img.png') return Promise.resolve(new Response(png, { headers: { 'content-type': 'image/png' } }));
+      return Promise.resolve(new Response('<title>Store</title><meta property="og:title" content="Trail Running Shoes"><meta property="og:image" content="/img.png"><meta property="product:price:amount" content="89.50">', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+    };
+    const fill = (await call('POST', '/unfurl', mom.token, { url: 'http://93.184.216.34/product' })).body;
+    global.fetch = realFetch;
+    ok(fill.name === 'Trail Running Shoes' && fill.price_cents === 8950 && !!fill.photo_id, 'link autofill returns name, price and a saved copy of the image');
+    const pic = await realFetch(`http://127.0.0.1:${process.env.PORT}/photos/${fill.photo_id}`);
+    ok(pic.status === 200 && pic.headers.get('content-type') === 'image/png' && (await pic.arrayBuffer()).byteLength === png.length, 'the saved product image is served from our own site');
+
     const U = new URL('https://shop.example/p/1');
     const ld = parseProductPage(`<title>Shop</title><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Shop"},{"@type":"Product","name":"Stand Mixer 5qt","image":["https://cdn.example/mixer.jpg"],"offers":{"@type":"AggregateOffer","lowPrice":"349.00","offers":[{"@type":"Offer","price":"379.00"}]}}]}</script>`, U);
     ok(ld.name === 'Stand Mixer 5qt' && ld.image_url === 'https://cdn.example/mixer.jpg' && ld.price_cents === 34900, 'link autofill reads schema.org product data');
@@ -141,6 +162,8 @@ async function signup(name, joinCode) {
     const og = parseProductPage('<title>Cozy Blanket | Target</title><meta property="og:title" content="Cozy Blanket | Target"><meta name="twitter:image" content="//img.example/b.jpg"><script>{"current_retail":25.5}</script>', U);
     ok(og.name === 'Cozy Blanket', 'link autofill trims the store name off the title');
     ok(og.image_url === 'https://img.example/b.jpg' && og.price_cents === 2550, 'link autofill resolves image links and embedded prices');
+    const dyn = parseProductPage(`<title>Thing</title><img id="imgTagWrapper" data-a-dynamic-image="{&quot;https://m.media-amazon.com/images/I/big.jpg&quot;:[500,500]}">`, U);
+    ok(dyn.image_url === 'https://m.media-amazon.com/images/I/big.jpg', 'link autofill finds images listed in page data');
     const bot = parseProductPage('<title>Robot Check</title><p>Enter the characters you see below</p>', U);
     ok(bot.blocked === true && bot.name === null, 'a bot-check page is reported as blocked, not saved as a gift name');
 

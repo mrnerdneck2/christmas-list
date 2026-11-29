@@ -35,6 +35,7 @@ create table if not exists wl_users (
   pass_hash text not null,
   created_at timestamptz not null default now()
 );
+alter table wl_users add column if not exists sizes jsonb not null default '{}'::jsonb;
 create table if not exists wl_groups (
   id uuid primary key,
   name text not null,
@@ -188,7 +189,7 @@ async function auth(req, res, next) {
     const h = req.headers.authorization || '';
     const userId = verifyToken(h.startsWith('Bearer ') ? h.slice(7) : '');
     if (!userId) throw new HttpError(401, 'Sign in to continue.');
-    const r = await q('select id, name, email from wl_users where id = $1', [userId]);
+    const r = await q('select id, name, email, sizes from wl_users where id = $1', [userId]);
     if (!r.rowCount) throw new HttpError(401, 'Sign in to continue.');
     req.user = r.rows[0];
     next();
@@ -251,9 +252,20 @@ api.get('/me', wrap(async (req, res) => {
   res.json({ user: req.user, groups: g.rows });
 }));
 
+// Clothing sizes people share with their family. Free text so "32x30" or "10.5 wide" both work.
+const SIZE_KEYS = ['shirt', 'hoodie', 'shorts', 'waist', 'shoe', 'pants'];
+function cleanSizes(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Sizes couldn\u2019t be read.');
+  const out = {};
+  for (const k of SIZE_KEYS) { const v = cleanText(input[k], 20, { field: 'Size' }); if (v) out[k] = v; }
+  return out;
+}
+
 api.patch('/me', wrap(async (req, res) => {
-  const name = cleanText(req.body.name, 60, { required: true, field: 'Name' });
-  await q('update wl_users set name = $1 where id = $2', [name, req.user.id]);
+  const has = (k) => Object.prototype.hasOwnProperty.call(req.body, k);
+  if (!has('name') && !has('sizes')) throw new HttpError(400, 'Nothing to save.');
+  if (has('name')) await q('update wl_users set name = $1 where id = $2', [cleanText(req.body.name, 60, { required: true, field: 'Name' }), req.user.id]);
+  if (has('sizes')) await q('update wl_users set sizes = $1::jsonb where id = $2', [JSON.stringify(cleanSizes(req.body.sizes)), req.user.id]);
   res.json({ ok: true });
 }));
 
@@ -369,7 +381,7 @@ function itemFields(body, existing) {
 api.get('/users/:id/items', wrap(async (req, res) => {
   const ownerId = req.params.id;
   if (!isUuid(ownerId) || !(await sharesGroup(req.user.id, ownerId))) throw new HttpError(404, 'List not found.');
-  const owner = (await q('select id, name from wl_users where id = $1', [ownerId])).rows[0];
+  const owner = (await q('select id, name, sizes from wl_users where id = $1', [ownerId])).rows[0];
 
   if (ownerId === req.user.id) {
     const r = await q(
@@ -617,7 +629,10 @@ function parseProductPage(html, baseUrl) {
     || (/data-old-hires=["'](https?:[^"']+)["']/i.exec(html) || [])[1]
     || (/"hiRes"\s*:\s*"(https?:[^"]+)"/.exec(html) || [])[1]
     || (/<img[^>]+id=["']landingImage["'][^>]*\ssrc=["'](https?:[^"']+)["']/i.exec(html) || [])[1]
-    || metaContent(html, ['og:image:secure_url', 'og:image', 'twitter:image', 'twitter:image:src']);
+    || (/data-a-dynamic-image=["']\{(?:&quot;|")(https?:[^"&]+)/i.exec(html) || [])[1]
+    || (/"(?:large|mainUrl|primaryImage|primary_image_url|imageUrl|image_url)"\s*:\s*"(https?:[^"]+\.(?:jpe?g|png|webp)[^"]*)"/i.exec(html) || [])[1]
+    || (/<link[^>]+rel=["']image_src["'][^>]*href=["']([^"']+)["']/i.exec(html) || [])[1]
+    || metaContent(html, ['og:image:secure_url', 'og:image', 'og:image:url', 'twitter:image', 'twitter:image:src', 'image']);
   if (image) { try { image = new URL(decodeEntities(image), baseUrl).toString(); } catch { image = null; } }
   if (image && !/^https?:/i.test(image)) image = null;
 
@@ -642,32 +657,55 @@ function parseProductPage(html, baseUrl) {
   return out;
 }
 
-api.post('/unfurl', rateLimit(60, 15 * 6e4), wrap(async (req, res) => {
-  let url = new URL(cleanUrl(req.body.url) || 'x:');
-  let resp;
+const BROWSER_HEADERS = {
+  // stores serve their full product page (with price and image data) to ordinary browsers
+  'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'accept-language': 'en-US,en;q=0.9',
+};
+// fetch that refuses private addresses at every redirect hop
+async function safeFetch(startUrl, headers, timeoutMs = 7000) {
+  let url = startUrl, resp;
+  for (let hop = 0; hop < 5; hop++) {
+    await assertPublicHost(url);
+    resp = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { ...BROWSER_HEADERS, ...headers } });
+    const loc = resp.status >= 300 && resp.status < 400 && resp.headers.get('location');
+    if (!loc) break;
+    url = new URL(loc, url);
+  }
+  return { resp, url };
+}
+async function readCapped(resp, maxBytes) {
+  const reader = resp.body.getReader();
+  const chunks = []; let size = 0, over = false;
+  for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); size += value.length; if (size > maxBytes) { over = true; break; } }
+  reader.cancel().catch(() => {});
+  return { data: Buffer.concat(chunks), over };
+}
+// Save the store's product image into our own photo table, so it keeps showing
+// even if the store blocks other sites from displaying its images.
+const IMAGE_TYPES = /^image\/(jpeg|png|webp|gif|avif)\b/i;
+async function savePhotoFromUrl(imageUrl, pageUrl, userId) {
   try {
-    for (let hop = 0; hop < 5; hop++) {
-      await assertPublicHost(url);
-      resp = await fetch(url, {
-        redirect: 'manual', signal: AbortSignal.timeout(7000),
-        headers: {
-          // stores serve their full product page (with price and image data) to ordinary browsers
-          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'accept-language': 'en-US,en;q=0.9', 'upgrade-insecure-requests': '1',
-        },
-      });
-      const loc = resp.status >= 300 && resp.status < 400 && resp.headers.get('location');
-      if (!loc) break;
-      url = new URL(loc, url);
-    }
+    const { resp } = await safeFetch(new URL(imageUrl), { accept: 'image/avif,image/webp,image/*,*/*;q=0.8', referer: pageUrl.origin + '/' }, 6000);
+    const type = (IMAGE_TYPES.exec(resp.headers.get('content-type') || '') || [])[0];
+    if (!resp.ok || !type) return null;
+    const { data, over } = await readCapped(resp, 2.5 * 1024 * 1024);
+    if (over || data.length < 200) return null;
+    const id = uuid();
+    await q('insert into wl_photos (id, user_id, mime, data) values ($1,$2,$3,$4)', [id, userId, type.toLowerCase(), data]);
+    return id;
+  } catch { return null; }
+}
+
+api.post('/unfurl', rateLimit(60, 15 * 6e4), wrap(async (req, res) => {
+  try {
+    const { resp, url } = await safeFetch(new URL(cleanUrl(req.body.url) || 'x:'), { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'upgrade-insecure-requests': '1' });
     if ([401, 403, 429, 503].includes(resp.status)) return res.json({ found: false, blocked: true });
     if (!resp.ok || !/html/i.test(resp.headers.get('content-type') || '')) return res.json({ found: false });
-    const reader = resp.body.getReader();
-    const chunks = []; let size = 0;
-    while (size < 3e6) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); size += value.length; }
-    reader.cancel().catch(() => {});
-    const info = parseProductPage(Buffer.concat(chunks).toString('utf8'), url);
-    res.json({ found: !!(info.name || info.image_url || info.price_cents), ...info });
+    const { data } = await readCapped(resp, 3e6);
+    const info = parseProductPage(data.toString('utf8'), url);
+    const photo_id = info.image_url ? await savePhotoFromUrl(info.image_url, url, req.user.id) : null;
+    res.json({ found: !!(info.name || info.image_url || info.price_cents), ...info, photo_id });
   } catch (e) {
     if (e instanceof HttpError) throw e;
     res.json({ found: false });
